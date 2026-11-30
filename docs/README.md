@@ -1,6 +1,6 @@
 # Projektdokumentation
 
-Stand: 25.10.2026 · Corporate LC Manager 0.7.0
+Stand: 29.10.2026 · Corporate LC Manager 0.7.2
 
 Die Dokumentation beschreibt den Quellstand, mit dem sie ausgeliefert wird.
 Die Info-Seite `/info.html` enthält Copyright, Lizenz, Projektlinks und das
@@ -11,6 +11,7 @@ versionierte Inventar der Java-Laufzeitbibliotheken.
 - [Technische Dokumentation und Betrieb](technische-dokumentation.md)
 - [Erstinstallation: Leitfaden für Betrieb und erste Benutzer](erstinstallation.md)
 - [Einrichtungsassistent](einrichtungsassistent.md)
+- [LC-Entwurf prüfen](lc-entwurf-pruefen.md)
 - [Anleitung: Allgemeiner Teil](anleitung-allgemein.md)
 - [Anleitung: Corporate, Dokumente erstellen und einreichen](anleitung-corporate-dokumente-erstellen.md)
 - [Anleitung: Bank, Dokumente prüfen](anleitung-bank-dokumente-pruefen.md)

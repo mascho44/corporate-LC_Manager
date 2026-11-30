@@ -3,6 +3,8 @@
   "Es ist kein KI-Dienst konfiguriert.": "No AI service is configured.",
   "KI-Vorschläge sind für diesen Mandanten nicht aktiviert.": "AI suggestions are not enabled for this tenant.",
   "Dokument gehört nicht zu dieser LC-Akte.": "The document does not belong to this LC file.",
+  "Ungültige Markierung.": "Invalid mark.",
+  "Zu viele Markierungen an diesem Dokument.": "Too many marks on this document.",
   "Die Adresse ist ungültig.": "The address is invalid.",
   "Die Adresse ist ungültig (kein Benutzername, keine Parameter).": "The address is invalid (no user name, no parameters).",
   "Lokale KI-Dienste sind in dieser Installation nicht erlaubt.": "Local AI services are not allowed in this installation.",
@@ -193,6 +195,20 @@
   "Ein Team mit diesem Namen gibt es bereits.": "A team with this name already exists.",
   "Der Teamname ist zu lang.": "The team name is too long.",
   "Akte nicht gefunden.": "File not found.",
+  "Der Entwurf ist zu lang.": "The draft is too long.",
+  "Bitte den Entwurf einfügen oder eine Datei wählen.": "Please paste the draft or choose a file.",
+  "Im Text wurde kein Akkreditiv im MT700-Aufbau erkannt (Felder wie :20: und :32B:).": "No credit in MT700 layout was recognised in the text (fields such as :20: and :32B:).",
+  "Die Datei ist leer.": "The file is empty.",
+  "Die Datei ist größer als 10 MB.": "The file is larger than 10 MB.",
+  "Aus dem PDF konnte kein Text erkannt werden.": "No text could be recognised in the PDF.",
+  "Die Zahl der Abschließenden muss zwischen 1 und 5 liegen.": "The number of people closing must be between 1 and 5.",
+  "Bitte einen Vermerk zum Abschluss angeben.": "Please enter a note for the closure.",
+  "Der Vermerk darf höchstens 1500 Zeichen lang sein.": "The note may be at most 1500 characters long.",
+  "Es gibt bereits einen offenen Abschluss für diese Akte.": "There is already an open closure for this file.",
+  "Die Prüfung ist bereits abgeschlossen.": "The examination is already completed.",
+  "Für diese Akte gibt es keinen offenen Abschluss.": "There is no open closure for this file.",
+  "Sie haben diesen Abschluss bereits mitgezeichnet; eine andere Person muss ihn bestätigen.": "You have already signed off this closure; another person must confirm it.",
+  "Nur die Person, die den Abschluss begonnen hat, kann ihn zurückziehen.": "Only the person who started the closure can withdraw it.",
   "Das Freigabeteam ist nicht aktiv.": "The approval team is not active.",
   "Workflow nicht gefunden.": "Workflow not found.",
   "Der Workflow ist nicht mehr aktiv.": "The workflow is no longer active.",
@@ -654,5 +670,9 @@
    "de": "Es sind bereits {} Ansichten gespeichert. Bitte nicht mehr benötigte löschen.",
    "en": "There are already {1} views saved. Please delete those no longer needed."
   }
- ]
+ ],
+  "Bitte eine PDF-Datei bis 20 MB wählen.": "Please choose a PDF file up to 20 MB.",
+  "Zu viele Trainingsdokumente.": "Too many training documents.",
+  "Die PDF-Datei konnte nicht gelesen werden.": "The PDF file could not be read.",
+  "Die PDF-Datei hat zu viele Seiten.": "The PDF file has too many pages."
 }

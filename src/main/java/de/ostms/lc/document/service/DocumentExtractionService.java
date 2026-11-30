@@ -21,8 +21,8 @@ public class DocumentExtractionService {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private OcrTolerance tolerance;
     /** Confidence threshold for the document's tenant (own setting, else the installation default). */
     private double thresholdFor(LcDocument document){return tolerance==null||document==null?ocrThreshold:tolerance.forTenant(document.getTenantId());}
-    @org.springframework.beans.factory.annotation.Value("${lc.ocr.page-timeout-seconds:120}")
-    private long ocrPageTimeoutSeconds=120;
+    @org.springframework.beans.factory.annotation.Value("${lc.ocr.page-timeout-seconds:300}")
+    private long ocrPageTimeoutSeconds=300;
     @org.springframework.beans.factory.annotation.Value("${lc.ocr.document-timeout-seconds:900}")
     private long ocrDocumentTimeoutSeconds=900;
     private static final int MAX_TEXT_LENGTH = 100_000;
@@ -171,11 +171,17 @@ public class DocumentExtractionService {
      * often leave only a stamp or page mark ("1+2K") as text, which must not stop the recognition of the image. Short digital pages (no image) keep their text.
      */
     static final int MIN_TEXT_LAYER_CHARS=25,MIN_SCAN_IMAGE_PIXELS=400;
+    /**
+     * A scan that carries comments, stamps or notes as live text (reviewer remarks on a draft): the page-sized image is the document, the short text on top of it only annotates it.
+     * Up to this many letters and digits such a page is still recognised; a longer text layer is taken as the searchable text of the scan itself.
+     */
+    static final int MAX_ANNOTATION_CHARS=800;
     static boolean scannedPage(org.apache.pdfbox.pdmodel.PDDocument pdf,int pageIndex,String text){
         if(text==null||text.isBlank())return true;
         // A text layer of control and replacement characters (fonts without a Unicode mapping) is no text; the rendered page is.
         if(unreadable(text))return true;
-        if(text.replaceAll("[^\\p{L}\\p{N}]","").length()>=MIN_TEXT_LAYER_CHARS)return false;
+        int letters=text.replaceAll("[^\\p{L}\\p{N}]","").length();
+        if(letters>=MIN_TEXT_LAYER_CHARS)return letters<MAX_ANNOTATION_CHARS&&hasPageSizedImage(pdf.getPage(pageIndex));
         return hasLargeImage(pdf.getPage(pageIndex))||hasUnmappedFont(pdf.getPage(pageIndex));
     }
     /** More than a third of the visible characters are control, replacement, private-use or unassigned characters. */
@@ -199,6 +205,20 @@ public class DocumentExtractionService {
                 if(font instanceof org.apache.pdfbox.pdmodel.font.PDType0Font&&!font.getCOSObject().containsKey(org.apache.pdfbox.cos.COSName.TO_UNICODE))return true;
             }
         }catch(IOException unreadable){/* an unreadable font is not evidence either way */}
+        return false;
+    }
+    /** An image of at least 1000 pixels each way whose shape is that of the page (either way round): a scan of the whole page, not a logo or a figure. */
+    private static boolean hasPageSizedImage(org.apache.pdfbox.pdmodel.PDPage page){
+        try{
+            var resources=page.getResources();if(resources==null)return false;
+            var box=page.getMediaBox();double pageRatio=box.getWidth()/box.getHeight();
+            for(var name:resources.getXObjectNames()){
+                if(resources.getXObject(name) instanceof org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject image&&image.getWidth()>=1000&&image.getHeight()>=1000){
+                    double ratio=(double)image.getWidth()/image.getHeight();
+                    if(Math.abs(ratio/pageRatio-1)<0.05||Math.abs(ratio*pageRatio-1)<0.05)return true;
+                }
+            }
+        }catch(IOException unreadable){/* an unreadable resource is not evidence of a scan */}
         return false;
     }
     private static boolean hasLargeImage(org.apache.pdfbox.pdmodel.PDPage page){
@@ -245,11 +265,11 @@ public class DocumentExtractionService {
         int limit=Math.max(1,Math.min(200,maxOcrPages));
         if(requiredPages>limit){log.warn("OCR page limit: scannedPages={}, maxPages={}",requiredPages,limit);throw new PageLimitException();}
         long started=System.nanoTime();
+        final java.util.Map<String,long[]> times=new java.util.HashMap<>();
         Path directory = Files.createTempDirectory("lc-ocr-");
         try {
             Path input = directory.resolve("input.pdf");
             Files.write(input, document.getContent(), StandardOpenOption.CREATE_NEW);
-            var images=new java.util.HashMap<Integer,Path>();
             StringBuilder result = new StringBuilder();
             java.util.ArrayList<OcrEvidence.Word> words=new java.util.ArrayList<>();
             var digital=readEvidence(document.getOcrEvidenceJson());if(digital!=null)words.addAll(digital.words());
@@ -258,63 +278,46 @@ public class DocumentExtractionService {
             final ScanProfile profile=profile();
             final String languages=ocrLanguages();
             String engineVersion=engine().version(directory);
-            for (int index = 0; index < pageTexts.size(); index++) {
-                if(!pageTexts.get(index).isBlank()){if(result.length()<MAX_TEXT_LENGTH)result.append(pageTexts.get(index)).append('\n');int number=index+1;var previous=digital==null?null:digital.pages().stream().filter(p->p.page()==number&&"OCR_EXTRACTED".equals(p.status())).findFirst().orElse(null);pages.set(index,previous==null?new OcrEvidence.PageResult(number,"EXTRACTED",0):previous);continue;}
-                try {
-                if(!images.containsKey(index+1)){
-                    int last=index;while(last+1<pageTexts.size()&&last-index<2&&pageTexts.get(last+1).isBlank())last++;
-                    long remaining=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
-                    if(remaining<=0)throw new BoundedProcess.TimeoutException("OCR");
-                    runOcrStep(new ProcessBuilder("pdftoppm","-png","-r",String.valueOf(profile.renderDpi()),"-f",String.valueOf(index+1),"-l",String.valueOf(last+1),input.toString(),directory.resolve("page").toString()).redirectErrorStream(true),Math.min(60,remaining));
-                    try(var files=Files.list(directory)){files.filter(p->p.getFileName().toString().matches("page-[0-9]+\\.png")).forEach(p->images.put(Integer.parseInt(p.getFileName().toString().replaceAll("[^0-9]","")),p));}
+            final OcrEngine.StepRunner timed=(builder,seconds)->{long begin=System.nanoTime();try{runOcrStep(builder,seconds);}finally{record(times,builder,begin);}};
+            // Alle gescannten Seiten gleichzeitig (begrenzt durch den gemeinsamen Pool) erkennen. Ergebnisse werden in der Reihenfolge der
+            // Fertigstellung übernommen, damit der Fortschritt stimmt; Text und Wörter werden jeweils in Seitenreihenfolge neu zusammengesetzt.
+            var completion=new java.util.concurrent.ExecutorCompletionService<PageOutcome>(pool());
+            var futures=new java.util.ArrayList<java.util.concurrent.Future<PageOutcome>>();
+            var done=new PageOutcome[pageTexts.size()];
+            final int baseWords=words.size();
+            for(int index=0;index<pageTexts.size();index++){
+                if(!pageTexts.get(index).isBlank()){
+                    int number=index+1;var previous=digital==null?null:digital.pages().stream().filter(q->q.page()==number&&"OCR_EXTRACTED".equals(q.status())).findFirst().orElse(null);
+                    pages.set(index,previous==null?new OcrEvidence.PageResult(number,"EXTRACTED",0):previous);
+                    continue;
                 }
-                Path image=images.remove(index+1);if(image==null)throw new IOException("PDF renderer produced no page");
-                Path output = directory.resolve("ocr-" + index);
-                int page=index+1;
-                long elapsed=java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
-                long remaining=documentBudget-elapsed;
-                if(remaining<=0)throw new BoundedProcess.TimeoutException("OCR");
-                long pageBudget=Math.min(pageTimeoutSeconds(),remaining);
-                OcrEngine.Recognition primary;
-                try{primary=engine().recognize(image,output,languages,profile.binarization(),page,this::runOcrStep,pageBudget);}catch(BoundedProcess.TimeoutException timeout){
-                    log.warn("OCR timeout: page={}, pages={}, pageBudgetSeconds={}, documentBudgetSeconds={}, elapsedSeconds={}",index+1,pageTexts.size(),pageBudget,documentBudget,java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started));
-                    throw timeout;
+                final int at=index;
+                futures.add(completion.submit(()->ocrPage(at,pageTexts.size(),input,directory,profile,languages,documentBudget,started,timed)));
+            }
+            try{
+            for(int n=0;n<futures.size();n++){
+                PageOutcome outcome;
+                try{outcome=completion.take().get();}
+                catch(java.util.concurrent.ExecutionException failure){
+                    if(failure.getCause() instanceof Exception cause)throw cause;
+                    throw failure;
                 }
-                String recognized=primary.text();
-                var pageWords=primary.words();
-                int attempts=1;double correctionDegrees=0;
-                long retryBudget=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
-                if(OcrQualityPolicy.needsRetry(pageWords)&&retryBudget>=10){
-                    attempts=2;Path alternative=directory.resolve("alternative-"+index);
-                    ScanGeometry.Prepared prepared=null;
-                    try{
-                        prepared=prepareScan(image,directory,index,Math.min(10,retryBudget));
-                        Path corrected=directory.resolve("corrected-"+index+".png");
-                        javax.imageio.ImageIO.write(prepared.image(),"png",corrected.toFile());
-                        retryBudget=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
-                        if(retryBudget<=0)throw new BoundedProcess.TimeoutException("OCR");
-                        var candidate=engine().recognizeAlternative(corrected,alternative,languages,page,this::runOcrStep,Math.min(pageTimeoutSeconds(),retryBudget));
-                        if(candidate!=null&&OcrQualityPolicy.better(candidate.words(),pageWords)){pageWords=prepared.map(candidate.words());recognized=candidate.text();correctionDegrees=prepared.degrees();}
-                    }catch(IOException failure){log.info("Alternative OCR kept primary result: page={}, reason={}",page,failure.getClass().getSimpleName());}
-                    finally{
-                        if(prepared!=null)prepared.image().flush();
-                        Files.deleteIfExists(directory.resolve("corrected-"+index+".png"));
-                    }
-                }
-                if(result.length()<MAX_TEXT_LENGTH)result.append(recognized).append('\n');
-                words.addAll(toEvidenceRaster(pageWords,profile.renderDpi()));
-                Files.deleteIfExists(image);
-                pages.set(index,new OcrEvidence.PageResult(page,recognized.isBlank()?"NO_TEXT":"OCR_EXTRACTED",attempts,correctionDegrees,limit(recognized)));
-                } catch(BoundedProcess.TimeoutException failure){
-                    pages.set(index,new OcrEvidence.PageResult(index+1,"OCR_TIMEOUT",1));
-                } catch(BoundedProcess.UnavailableException failure){throw failure;
-                } catch(IOException failure){
-                    pages.set(index,new OcrEvidence.PageResult(index+1,"FAILED",1));
+                int at=outcome.page().page()-1;
+                done[at]=outcome;
+                pages.set(at,outcome.page());
+                result.setLength(0);
+                while(words.size()>baseWords)words.remove(words.size()-1);
+                for(int index=0;index<pageTexts.size();index++){
+                    String text=!pageTexts.get(index).isBlank()?pageTexts.get(index):done[index]==null?null:done[index].text();
+                    if(text!=null&&result.length()<MAX_TEXT_LENGTH)result.append(text).append('\n');
+                    if(done[index]!=null)words.addAll(done[index].words());
                 }
                 document.setExtractedText(limit(result.toString()));
                 document.setOcrEvidenceJson(new tools.jackson.databind.ObjectMapper().writeValueAsString(new OcrEvidence(engineVersion,engine().method()+profile.methodSuffix(),ScanProfile.EVIDENCE_DPI,thresholdFor(document),words,pages)));
                 checkpoint.accept(document);
             }
+            }finally{for(var future:futures)future.cancel(true);}
+            log.info("OCR steps: {}",java.util.Map.copyOf(times).entrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).map(e->e.getKey()+"="+java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(e.getValue()[0])+"ms/"+e.getValue()[1]+"x").collect(java.util.stream.Collectors.joining(", ")));
             log.info("OCR completed: pages={}, ocrPages={}, textPages={}, elapsedMillis={}",pageTexts.size(),requiredPages,pageTexts.size()-requiredPages,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
             if(!Double.isFinite(thresholdFor(document))||thresholdFor(document)<0||thresholdFor(document)>1)throw new IllegalArgumentException("Ungültige OCR-Konfidenzschwelle");
             document.setOcrEvidenceJson(new tools.jackson.databind.ObjectMapper().writeValueAsString(new OcrEvidence(engineVersion,engine().method()+profile.methodSuffix(),ScanProfile.EVIDENCE_DPI,thresholdFor(document),List.copyOf(words),pages)));
@@ -324,13 +327,134 @@ public class DocumentExtractionService {
         }
     }
 
+    /** Zeit einer Seite im Log (Rendern, Erkennen, Wörter, Versuche); nur Zahlen, keine Inhalte. */
+    private static void logPage(int page,int pages,String status,long start,long rendered,int words,int attempts){
+        long end=System.nanoTime();
+        log.info("OCR page: page={}/{}, status={}, renderMillis={}, recognizeMillis={}, words={}, attempts={}",page,pages,status,
+            java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(rendered-start),java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(end-rendered),words,attempts);
+    }
+
+    /** Ergebnis einer gescannten Seite: Text und Wörter (leer bei Fehlern) und der Seitenstatus. */
+    private record PageOutcome(String text,List<OcrEvidence.Word> words,OcrEvidence.PageResult page){}
+
+    /** Rendert und erkennt eine Seite (auch mit zweitem Versuch); Zeit- und Lesefehler werden zum Seitenstatus, ein fehlendes Programm bricht ab. */
+    private PageOutcome ocrPage(int index,int pageCount,Path input,Path directory,ScanProfile profile,String languages,long documentBudget,long started,OcrEngine.StepRunner runner)throws Exception{
+        int page=index+1;
+        Path image=null;
+        final long pageStart=System.nanoTime();
+        long rendered=pageStart;
+        try {
+            long remaining=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
+            if(remaining<=0)throw new BoundedProcess.TimeoutException("OCR");
+            PageOutcome dense=skipDenseTerms(page,pageCount,input,directory,languages,remaining,runner,pageStart);
+            if(dense!=null)return dense;
+            String prefix="page";
+            runner.run(new ProcessBuilder("pdftoppm","-png","-r",String.valueOf(profile.renderDpi()),"-f",String.valueOf(page),"-l",String.valueOf(page),input.toString(),directory.resolve(prefix).toString()).redirectErrorStream(true),Math.min(60,remaining));
+            try(var files=Files.list(directory)){image=files.filter(p->p.getFileName().toString().matches(Pattern.quote(prefix)+"-0*"+page+"\\.png")).findFirst().orElse(null);}
+            if(image==null)throw new IOException("PDF renderer produced no page");
+            rendered=System.nanoTime();
+            Path output = directory.resolve("ocr-" + index);
+            remaining=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
+            if(remaining<=0)throw new BoundedProcess.TimeoutException("OCR");
+            long pageBudget=Math.min(pageTimeoutSeconds(),remaining);
+            OcrEngine.Recognition primary;
+            try{primary=engine().recognize(image,output,languages,profile.binarization(),page,runner,pageBudget);}catch(BoundedProcess.TimeoutException timeout){
+                log.warn("OCR timeout: page={}, pages={}, pageBudgetSeconds={}, documentBudgetSeconds={}, elapsedSeconds={}",page,pageCount,pageBudget,documentBudget,java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started));
+                throw timeout;
+            }
+            String recognized=primary.text();
+            var pageWords=primary.words();
+            int attempts=1;double correctionDegrees=0;
+            long retryBudget=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
+            if(OcrQualityPolicy.needsRetry(pageWords)&&retryBudget>=10){
+                attempts=2;Path alternative=directory.resolve("alternative-"+index);
+                ScanGeometry.Prepared prepared=null;
+                try{
+                    prepared=prepareScan(image,directory,index,runner,Math.min(10,retryBudget));
+                    Path corrected=directory.resolve("corrected-"+index+".png");
+                    javax.imageio.ImageIO.write(prepared.image(),"png",corrected.toFile());
+                    retryBudget=documentBudget-java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started);
+                    if(retryBudget<=0)throw new BoundedProcess.TimeoutException("OCR");
+                    var candidate=engine().recognizeAlternative(corrected,alternative,languages,page,runner,Math.min(pageTimeoutSeconds(),retryBudget));
+                    if(candidate!=null&&OcrQualityPolicy.better(candidate.words(),pageWords)){pageWords=prepared.map(candidate.words());recognized=candidate.text();correctionDegrees=prepared.degrees();}
+                }catch(IOException failure){log.info("Alternative OCR kept primary result: page={}, reason={}",page,failure.getClass().getSimpleName());}
+                finally{
+                    if(prepared!=null)prepared.image().flush();
+                    Files.deleteIfExists(directory.resolve("corrected-"+index+".png"));
+                }
+            }
+            logPage(page,pageCount,recognized.isBlank()?"NO_TEXT":"OCR_EXTRACTED",pageStart,rendered,pageWords.size(),attempts);
+            return new PageOutcome(recognized,toEvidenceRaster(pageWords,profile.renderDpi()),new OcrEvidence.PageResult(page,recognized.isBlank()?"NO_TEXT":"OCR_EXTRACTED",attempts,correctionDegrees,limit(recognized)));
+        } catch(BoundedProcess.TimeoutException failure){
+            logPage(page,pageCount,"OCR_TIMEOUT",pageStart,rendered,0,1);
+            return new PageOutcome(null,List.of(),new OcrEvidence.PageResult(page,"OCR_TIMEOUT",1));
+        } catch(BoundedProcess.UnavailableException failure){throw failure;
+        } catch(IOException failure){
+            return new PageOutcome(null,List.of(),new OcrEvidence.PageResult(page,"FAILED",1));
+        } finally {
+            if(image!=null)Files.deleteIfExists(image);
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${lc.ocr.dense-skip-lines:130}")
+    private int denseSkipLines=130;
+    static final int QUICK_DPI=120;
+
+    /** Zahl der Textzeilen einer Seite, aus den Bildpunkten gezählt (Zeilen mit genug dunklen Punkten, die auf eine helle Zeile folgen). Unabhängig von Tesseract und Sprachpaketen. */
+    static int textLines(java.awt.image.BufferedImage image){
+        int w=image.getWidth(),h=image.getHeight(),lines=0;boolean previous=false;
+        for(int y=0;y<h;y++){
+            int dark=0;
+            for(int x=0;x<w;x++){
+                int rgb=image.getRGB(x,y);
+                int gray=((rgb>>16&255)+(rgb>>8&255)+(rgb&255))/3;
+                if(gray<128)dark++;
+            }
+            boolean on=dark>w*0.02;
+            if(on&&!previous)lines++;
+            previous=on;
+        }
+        return lines;
+    }
+
+    /**
+     * Seiten mit sehr dichtem Kleingedruckten (Versicherungs-, Shipping-Bedingungen) müssen für die Prüfung nicht im Wortlaut vorliegen.
+     * Eine schnelle Vorprüfung rendert die Seite in niedriger Auflösung und zählt die Textzeilen (normale Seiten bis etwa 80, Bedingungen
+     * etwa 175; weder Wortzahl noch Flächenbedeckung der erkannten Wörter trennen zuverlässig). Ab der Schwelle wird die Seite nur grob
+     * gelesen (attempts=0 kennzeichnet das) und die teure Erkennung entfällt. Fehler und Zeitüberschreitung führen nie zum Überspringen.
+     * Schwelle 0 schaltet die Vorprüfung ab. Im Log stehen nur Zahlen.
+     */
+    private PageOutcome skipDenseTerms(int page,int pageCount,Path input,Path directory,String languages,long remainingSeconds,OcrEngine.StepRunner runner,long pageStart)throws InterruptedException,BoundedProcess.UnavailableException{
+        if(denseSkipLines<=0||remainingSeconds<=5)return null;
+        Path quick=null;
+        try{
+            String prefix="quick";
+            runner.run(new ProcessBuilder("pdftoppm","-png","-r",String.valueOf(QUICK_DPI),"-f",String.valueOf(page),"-l",String.valueOf(page),input.toString(),directory.resolve(prefix).toString()).redirectErrorStream(true),Math.min(30,remainingSeconds));
+            try(var files=Files.list(directory)){quick=files.filter(p->p.getFileName().toString().matches(Pattern.quote(prefix)+"-0*"+page+"\\.png")).findFirst().orElse(null);}
+            if(quick==null)return null;
+            var picture=javax.imageio.ImageIO.read(quick.toFile());
+            if(picture==null)return null;
+            int lines=textLines(picture);picture.flush();
+            boolean dense=lines>=denseSkipLines;
+            log.info("OCR quick check: page={}/{}, lines={}, threshold={}, dense={}",page,pageCount,lines,denseSkipLines,dense);
+            if(!dense)return null;
+            var rough=engine().recognize(quick,directory.resolve("quick-ocr-"+(page-1)),languages,ScanProfile.Binarization.NONE,page,runner,Math.min(40,remainingSeconds));
+            logPage(page,pageCount,"OCR_EXTRACTED",pageStart,System.nanoTime(),rough.words().size(),0);
+            return new PageOutcome(rough.text(),toEvidenceRaster(rough.words(),QUICK_DPI),new OcrEvidence.PageResult(page,"OCR_EXTRACTED",0,0,limit(rough.text())));
+        }catch(BoundedProcess.UnavailableException failure){throw failure;
+        }catch(IOException failure){return null;
+        }finally{
+            try{if(quick!=null)Files.deleteIfExists(quick);}catch(IOException ignored){}
+        }
+    }
+
     public static OcrEvidence readEvidence(String json){if(json==null)return null;try{return new tools.jackson.databind.ObjectMapper().readValue(json,OcrEvidence.class);}catch(Exception e){return null;}}
 
-    private ScanGeometry.Prepared prepareScan(Path image,Path directory,int index,long seconds)throws IOException,InterruptedException{
+    private ScanGeometry.Prepared prepareScan(Path image,Path directory,int index,OcrEngine.StepRunner runner,long seconds)throws IOException,InterruptedException{
         var source=ScanGeometry.read(image);
         ScanGeometry.Prepared upright=null;
         try{
-            int rotation=engine().detectRotation(image,directory.resolve("orientation-"+index),this::runOcrStep,seconds);
+            int rotation=engine().detectRotation(image,directory.resolve("orientation-"+index),runner,seconds);
             upright=ScanGeometry.rotate(source,rotation);
             double skew=ScanGeometry.deskewAngle(upright.image());
             if(skew==0)return upright;
@@ -357,6 +481,32 @@ public class DocumentExtractionService {
         try (var paths = Files.walk(directory)) { paths.sorted(Comparator.reverseOrder()).forEach(path -> { try { Files.deleteIfExists(path); } catch (IOException ignored) {} }); }
         catch (IOException ignored) {}
     }
+    /** Summe der Zeiten nach Schritt (Rendern, Tesseract, Ausrichtung, zweiter Lauf) eines OCR-Laufs; nur zum Messen, enthält keine Inhalte. */
+    private static String stepName(ProcessBuilder builder){
+        var command=builder.command();
+        String tool=command.isEmpty()?"?":java.nio.file.Path.of(command.get(0)).getFileName().toString();
+        if(!"tesseract".equals(tool))return tool;
+        if(command.contains("osd"))return "tesseract-osd";
+        return command.contains("--psm")?"tesseract-psm":"tesseract";
+    }
+    private static void record(java.util.Map<String,long[]> times,ProcessBuilder builder,long begin){
+        synchronized(times){var entry=times.computeIfAbsent(stepName(builder),k->new long[2]);entry[0]+=System.nanoTime()-begin;entry[1]++;}
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${lc.ocr.parallelism:0}")
+    private int ocrParallelism=0;
+    private java.util.concurrent.ExecutorService ocrPool;
+    /** Gemeinsamer Pool für alle Dokumente: begrenzt die gleichzeitigen Tesseract-Läufe insgesamt (Standard: Kernzahl des Containers, höchstens 4). */
+    private synchronized java.util.concurrent.ExecutorService pool(){
+        if(ocrPool==null){
+            int threads=ocrParallelism>0?Math.min(16,ocrParallelism):Math.max(1,Math.min(6,Runtime.getRuntime().availableProcessors()));
+            var counter=new java.util.concurrent.atomic.AtomicInteger();
+            ocrPool=java.util.concurrent.Executors.newFixedThreadPool(threads,r->{var t=new Thread(r,"lc-ocr-"+counter.incrementAndGet());t.setDaemon(true);return t;});
+        }
+        return ocrPool;
+    }
+    @jakarta.annotation.PreDestroy synchronized void stopOcrPool(){if(ocrPool!=null)ocrPool.shutdownNow();}
+
     void runOcrStep(ProcessBuilder builder,long seconds)throws IOException,InterruptedException {
         try { BoundedProcess.run(builder,seconds); }
         catch(IOException failure) {

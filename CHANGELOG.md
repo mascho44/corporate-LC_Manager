@@ -1,7 +1,23 @@
 # Änderungsprotokoll
 
-## 0.7.1 – in Arbeit
+## 0.7.3 – in Arbeit
 
+* Scans mit Kommentaren: Ein gescanntes PDF, auf das Prüfer Anmerkungen als Text gelegt haben (z. B. ein kommentierter LC-Entwurf), wurde bisher nur anhand der Anmerkungen gelesen, der Scan darunter blieb ungelesen. Jetzt gilt eine Seite mit seitengroßem Bild und kurzer Textebene (unter 800 Buchstaben und Ziffern) als Scan und geht durch die OCR. Durchsuchbare Scans mit langer Textebene behalten sie.
+* LC-Entwurf prüfen: Neben den Befunden steht das Original-PDF mit nummerierten Markierungen an den Stellen der Befunde; „Im PDF anzeigen“ springt dorthin. Erfüllte Prüfpunkte sind im PDF grün umrahmt und mit einem Haken markiert. Ein grüner Haken erscheint nur, wenn die Stelle im PDF gefunden wurde (sonst grau „Im PDF nicht gefunden“); eingescannte PDFs werden über die OCR-Positionen markiert. Ersetzt die kleinen Bildausschnitte unter den Befunden.
+
+## 0.7.2 – 29.10.2026
+
+Schwerpunkte: „LC-Entwurf prüfen“ für Entwürfe von Dritten (PDF-Upload, Bericht wie die Dokumentenprüfung mit Haken und Kreuzen) und ein geführter Ablauf der Prüfung in Bank-Akten (Entwurf, Abgleich, LC-Prüfung, Dokumente).
+
+* Ablauf der Prüfung (Bank): Oben in der Akte zeigt eine Karte die Reihenfolge 1. Entwurf prüfen (optional), 2. LC mit Entwurf abgleichen, 3. LC prüfen, 4. Dokumente prüfen (Prüfungsassistent) mit dem jeweiligen Stand. Der Entwurf wird als PDF hinterlegt (Text einfügen bleibt als Ausweg); der Abgleich zeigt Feld für Feld, was von der eingegangenen LC abweicht. Migration V156.
+* LC-Entwurf prüfen: Neuer Menüpunkt „LC-Entwurf prüfen“. Der Entwurf eines Akkreditivs von Dritten (meist der eröffnenden Bank) wird als PDF (Text einfügen als Ausweg) vor der Eröffnung auf Pflichtangaben, Fristen und riskante Klauseln geprüft (Verfall vor Verladung, kurze Vorlagefrist, Bedingungen, die vom Auftraggeber abhängen, unbestimmte oder sehr kurze Fristen, Legalisation). Ohne Vertragsabgleich; der Entwurf wird nicht gespeichert. Der Bericht verweist je Befund auf die Stelle im PDF (Seite, Zeile, Bildausschnitt mit Markierung).
+
+## 0.7.1 – 28.10.2026
+
+Schwerpunkte: Prüfabschluss mit Betragsgrenze (eine Person allein oder mehrere gemeinsam, neuer Aktenstatus „Prüfung abgeschlossen“), Einrichtungsassistent für Corporate und Bank, gespeicherte Ansichten und CSV-Export der Aktenliste, dunkles Theme, Kalender-Abo und Fristen per E-Mail, drei Anleitungen (allgemein, Corporate, Bank). Neue Datenbankmigrationen bis V155; ein Update läuft über `./scripts/deploy-prod.sh`.
+
+* CI: Der „Browser smoke test“ läuft nicht mehr in der CI (Skripte bleiben, lokal startbar).
+* Prüfabschluss mit Betragsgrenze: „Prüfung abschließen“ (Prüfmodus und Prüfungsassistent) schließt bis zu einer einstellbaren Grenze eine Person allein ab, darüber braucht es mehrere verschiedene Personen (eine beginnt, die anderen zeichnen mit; Zurückziehen nur durch die beginnende Person). Der Abschluss setzt die Akte auf den neuen Status „Prüfung abgeschlossen“ und schreibt den Vermerk mit allen Beteiligten. Die Grenzen je Währung stehen unter „Prüfabschluss“ in den Einstellungen (Recht „Einstellungen verwalten“). Migration V155.
 * Prüfmodus: Der Beleg zu einem Befund (Regelangaben, erfasste Prüfdaten, Prüfsumme) ist eingeklappt und erscheint erst auf Klick („Regeldetails anzeigen“).
 * Einrichtungsassistent: Im Cockpit startet unter „Erste Schritte“ der „Einrichtungsassistent“. Er fragt Schritt für Schritt Firma bzw. Bank, Kontakt und Register ab und speichert in den Firmenstammdaten. Corporate-Mandanten geben zusätzlich Steuernummer, Bankverbindung und Logo an und finden danach Dokumentvorlagen; Bank-Mandanten geben die BIC an und werden zu SLA-Regel und Korrespondenzbank geführt. Deutsch und Englisch.
 * Kopfzeile: Die TLS-Ampel ist ausgeblendet; die Verbindungsdetails bleiben im Menü unter „Verbindungssicherheit“ erreichbar.

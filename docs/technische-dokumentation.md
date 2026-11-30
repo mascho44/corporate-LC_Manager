@@ -1,6 +1,6 @@
 # Corporate LC Manager – Technische Dokumentation
 
-Stand: 25.10.2026 · Version 0.7.0
+Stand: 29.10.2026 · Version 0.7.2
 
 ## Architektur und Stack
 
